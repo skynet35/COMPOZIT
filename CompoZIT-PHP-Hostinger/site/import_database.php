@@ -464,6 +464,71 @@ function compozitCsvDump(PDO $pdo, int $owner): string
     return $csv;
 }
 
+/** Colonnes disponibles dans la table location. */
+function compozitLocationColumns(PDO $pdo): array
+{
+    try {
+        $stmt = $pdo->query("SHOW COLUMNS FROM `location`");
+        return $stmt ? $stmt->fetchAll(PDO::FETCH_COLUMN) : [];
+    } catch (PDOException $e) {
+        return [];
+    }
+}
+
+/** Colonnes ecrites dans le CSV des emplacements (parametres de rangement). */
+function compozitLocationCsvColumns(): array
+{
+    return ['label', 'casier', 'tiroir', 'compartiment', 'storage_type', 'description'];
+}
+
+/**
+ * Construit l'export CSV des emplacements du compte courant.
+ *
+ * C'est la "structure de rangement" (casiers, tiroirs, compartiments, types)
+ * a transferer vers une nouvelle base : les libelles sont portables, les
+ * identifiants numeriques ne le sont pas.
+ */
+function compozitLocationCsvDump(PDO $pdo, int $owner): string
+{
+    $existing = array_fill_keys(compozitLocationColumns($pdo), true);
+
+    if (!$existing) {
+        throw new RuntimeException("La table des emplacements est introuvable.");
+    }
+
+    $select = [];
+    foreach (['casier', 'tiroir', 'compartiment', 'description', 'storage_type'] as $column) {
+        $select[] = isset($existing[$column]) ? "`{$column}`" : "NULL AS `{$column}`";
+    }
+
+    $stmt = $pdo->prepare(
+        "SELECT " . implode(', ', $select) . " FROM `location` WHERE `owner` = ? ORDER BY `id` ASC"
+    );
+    $stmt->execute([$owner]);
+
+    $csv  = "\xEF\xBB\xBF";
+    $csv .= compozitCsvLine(compozitLocationCsvColumns());
+
+    while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
+        $storageType = (string) ($row['storage_type'] ?? '');
+        $csv .= compozitCsvLine([
+            compozitCsvLocationLabel(
+                $row['casier'] ?? '',
+                $row['tiroir'] ?? '',
+                $row['compartiment'] ?? '',
+                $storageType
+            ),
+            (string) ($row['casier'] ?? ''),
+            (string) ($row['tiroir'] ?? ''),
+            (string) ($row['compartiment'] ?? ''),
+            $storageType,
+            (string) ($row['description'] ?? ''),
+        ]);
+    }
+
+    return $csv;
+}
+
 /** Normalise un nom de colonne provenant du fichier. */
 function compozitCsvHeader(string $value): string
 {
@@ -668,13 +733,15 @@ function compozitParseLocationLabel(string $value, ?string $storageType = null):
         return null;
     }
 
-    $value = preg_replace('/\s+/', '', $value);
-    if ($value === null || $value === '') {
+    /* Version compacte (sans espaces) reservee aux motifs historiques
+       "A1-1" / "CL-32", qui n'en contiennent jamais. */
+    $compact = preg_replace('/\s+/', '', $value);
+    if ($compact === null || $compact === '') {
         return null;
     }
 
     if (in_array($storageType, ['boite', 'classeur', 'etagere'], true)
-        && preg_match('/^(.+)-(\d+)$/', $value, $matches) === 1) {
+        && preg_match('/^(.+)-(\d+)$/', $compact, $matches) === 1) {
         return [
             'casier' => $matches[1],
             'tiroir' => '1',
@@ -682,7 +749,7 @@ function compozitParseLocationLabel(string $value, ?string $storageType = null):
         ];
     }
 
-    if (preg_match('/^([A-Za-z]+)(\d+)-(\d+)$/', $value, $matches) === 1) {
+    if (preg_match('/^([A-Za-z]+)(\d+)-(\d+)$/', $compact, $matches) === 1) {
         return [
             'casier' => $matches[1],
             'tiroir' => $matches[2],
@@ -690,7 +757,9 @@ function compozitParseLocationLabel(string $value, ?string $storageType = null):
         ];
     }
 
-    if (preg_match('/^([A-Za-z]+)-?(\d+)$/', $value, $matches) === 1) {
+    /* Motif historique "A1" / "A-1" : uniquement si le libelle ne contient
+       aucun espace, pour ne pas transformer "BOX CONNECT 1" en "BOXCONNECT". */
+    if ($value === $compact && preg_match('/^([A-Za-z]+)-?(\d+)$/', $compact, $matches) === 1) {
         return [
             'casier' => $matches[1],
             'tiroir' => $matches[2],
@@ -698,18 +767,64 @@ function compozitParseLocationLabel(string $value, ?string $storageType = null):
         ];
     }
 
-    if (preg_match('/^([^-\/]+)[-\/]([^-\/]+)[-\/]([^-\/]+)$/', $value, $matches) === 1) {
+    /* Libelle libre : le DERNIER "-nombre" est le compartiment, tout le reste
+       forme le casier. Empeche "BOX-CONNECT 1-14" de retomber sur le casier
+       "BOX" : on obtient casier "BOX-CONNECT 1" + compartiment "14". */
+    if (preg_match('/^(.*\S)\s*-\s*(\d+)$/', $value, $matches) === 1) {
         return [
             'casier' => trim($matches[1]),
-            'tiroir' => trim($matches[2]),
-            'compartiment' => trim($matches[3]),
+            'tiroir' => '',
+            'compartiment' => trim($matches[2]),
         ];
     }
 
     return [
         'casier' => $value,
-        'tiroir' => '1',
+        'tiroir' => '',
         'compartiment' => '1',
+    ];
+}
+
+/**
+ * Convertit une ligne CSV d'emplacement en casier/tiroir/compartiment/type.
+ *
+ * Les colonnes explicites (casier, tiroir, compartiment) sont utilisees quand
+ * elles sont presentes ; sinon on analyse le libelle (label / location / A1-1).
+ */
+function compozitLocationRowToParts(array $row, array $storageTypes): ?array
+{
+    $casier       = compozitCsvValue($row['casier'] ?? null);
+    $tiroir       = compozitCsvValue($row['tiroir'] ?? null);
+    $compartiment = compozitCsvValue($row['compartiment'] ?? null);
+    $description  = compozitCsvValue($row['description'] ?? null);
+
+    $type = compozitCsvValue($row['storage_type'] ?? ($row['type'] ?? ($row['storage'] ?? null)));
+    if ($type !== null && !in_array($type, $storageTypes, true)) {
+        $type = null;
+    }
+
+    if ($casier === null) {
+        $label = compozitCsvValue($row['label'] ?? ($row['location'] ?? null));
+        if ($label === null) {
+            return null;
+        }
+
+        $parsed = compozitParseLocationLabel($label, $type);
+        if ($parsed === null) {
+            return null;
+        }
+
+        $casier       = $parsed['casier'];
+        $tiroir       = $parsed['tiroir'];
+        $compartiment = $parsed['compartiment'];
+    }
+
+    return [
+        'casier'       => $casier,
+        'tiroir'       => $tiroir ?? '',
+        'compartiment' => $compartiment ?? '',
+        'storage_type' => $type ?? 'casier',
+        'description'  => $description,
     ];
 }
 
@@ -781,6 +896,38 @@ function compozitFindOrCreateLocationId(PDO $pdo, int $owner, ?string $label, ?s
         $existingId = $select->fetchColumn();
         return $existingId !== false ? (int) $existingId : null;
     }
+}
+
+/** Regroupe les nouveaux emplacements par casier principal, en s'appuyant sur
+ *  la meme analyse de libelle que la detection des nouveaux emplacements
+ *  (compozitParseLocationLabel). Sert a l'affichage compact de l'apercu
+ *  d'import : un seul nom a corriger par casier au lieu d'une ligne par case. */
+function compozitGroupNewLocations(array $newLocations): array
+{
+    $groups = [];
+
+    foreach (array_keys($newLocations) as $label) {
+        $label = (string) $label;
+        $parsed = compozitParseLocationLabel($label);
+        if ($parsed === null) {
+            continue;
+        }
+
+        $casier = (string) $parsed['casier'];
+
+        if (!isset($groups[$casier])) {
+            $groups[$casier] = ['name' => $casier, 'count' => 0, 'items' => []];
+        }
+
+        $groups[$casier]['count']++;
+        $groups[$casier]['items'][] = [
+            'label' => $label,
+            'tiroir' => (string) $parsed['tiroir'],
+            'compartiment' => (string) $parsed['compartiment'],
+        ];
+    }
+
+    return array_values($groups);
 }
 
 /** Verifie si un identifiant existe deja. */
@@ -1823,6 +1970,8 @@ if (isset($_GET['download'])) {
 
         if ($kind === 'csv') {
             $dump = compozitCsvDump($pdo, (int) $_SESSION['user_id']);
+        } elseif ($kind === 'locations') {
+            $dump = compozitLocationCsvDump($pdo, (int) $_SESSION['user_id']);
         } else {
             $dump = compozitBackupDump($pdo, DB_NAME);
         }
@@ -1833,6 +1982,9 @@ if (isset($_GET['download'])) {
 
     if ($kind === 'csv') {
         $filename = 'compozit_composants_' . date('Y-m-d_H-i-s') . '.csv';
+        header('Content-Type: text/csv; charset=utf-8');
+    } elseif ($kind === 'locations') {
+        $filename = 'compozit_emplacements_' . date('Y-m-d_H-i-s') . '.csv';
         header('Content-Type: text/csv; charset=utf-8');
     } else {
         $filename = 'compozit_' . date('Y-m-d_H-i-s') . '.sql';
@@ -1927,6 +2079,108 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'impor
                 } catch (PDOException $e) {
                     $error = "Echec a la requete n°" . ($executed + 1)
                            . " : " . $e->getMessage();
+                }
+            }
+        }
+    }
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'import_locations') {
+    if (!isset($_FILES['locations_file'])) {
+        $error = "Aucun fichier recu (limite d'envoi du serveur depassee ?).";
+    } elseif ($_FILES['locations_file']['error'] !== UPLOAD_ERR_OK) {
+        $error = "L'envoi du fichier a echoue (code "
+               . (int) $_FILES['locations_file']['error'] . ").";
+    } elseif ($_FILES['locations_file']['size'] > COMPOZIT_IMPORT_MAX_SIZE) {
+        $error = "Fichier trop volumineux (20 Mo maximum).";
+    } else {
+        $content = file_get_contents($_FILES['locations_file']['tmp_name']);
+
+        if ($content === false || trim($content) === '') {
+            $error = "Le fichier est vide ou illisible.";
+        } else {
+            if (substr($content, 0, 3) === "\xEF\xBB\xBF") {
+                $content = substr($content, 3);
+            }
+
+            try {
+                [$rows, $separator, $headers] = compozitParseCsv($content);
+            } catch (Throwable $e) {
+                $rows = [];
+                $error = $e->getMessage();
+            }
+
+            if ($error === '' && !$rows) {
+                $error = "Aucun emplacement lisible dans le fichier CSV.";
+            }
+
+            if ($error === '') {
+                $owner = (int) $_SESSION['user_id'];
+                $storageTypes = array_keys(getLocationStorageTypes());
+                $added = 0;
+                $updated = 0;
+                $skipped = 0;
+
+                try {
+                    $pdo = getConnection();
+
+                    $find = $pdo->prepare(
+                        "SELECT `id` FROM `location`
+                         WHERE `owner` = ? AND `casier` = ? AND `tiroir` = ? AND `compartiment` = ?
+                         LIMIT 1"
+                    );
+                    $update = $pdo->prepare("UPDATE `location` SET `storage_type` = ?, `description` = ? WHERE `id` = ?");
+                    $insert = $pdo->prepare(
+                        "INSERT INTO `location` (`owner`, `casier`, `tiroir`, `compartiment`, `storage_type`, `description`)
+                         VALUES (?, ?, ?, ?, ?, ?)"
+                    );
+
+                    $pdo->beginTransaction();
+
+                    try {
+                        foreach ($rows as $row) {
+                            $parts = compozitLocationRowToParts($row, $storageTypes);
+                            if ($parts === null) {
+                                $skipped++;
+                                continue;
+                            }
+
+                            $find->execute([
+                                $owner,
+                                $parts['casier'],
+                                $parts['tiroir'],
+                                $parts['compartiment'],
+                            ]);
+                            $existingId = $find->fetchColumn();
+
+                            if ($existingId !== false) {
+                                $update->execute([$parts['storage_type'], $parts['description'], (int) $existingId]);
+                                $updated++;
+                            } else {
+                                $insert->execute([
+                                    $owner,
+                                    $parts['casier'],
+                                    $parts['tiroir'],
+                                    $parts['compartiment'],
+                                    $parts['storage_type'],
+                                    $parts['description'],
+                                ]);
+                                $added++;
+                            }
+                        }
+
+                        $pdo->commit();
+                    } catch (Throwable $e) {
+                        if ($pdo->inTransaction()) {
+                            $pdo->rollBack();
+                        }
+                        throw $e;
+                    }
+
+                    $message = "Import des emplacements termine : {$added} ajoute(s), "
+                             . "{$updated} mis a jour, {$skipped} ignore(s).";
+                } catch (Throwable $e) {
+                    $error = $e->getMessage();
                 }
             }
         }
@@ -2518,6 +2772,43 @@ try {
         }
         .details ul { margin: 8px 0 0 20px; }
         .download-row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 22px; }
+        /* --- Apercu d'import : casiers compacts, detail depliable --- */
+        .loc-preview-head { margin-bottom: 12px; }
+        .loc-preview-head strong { font-size: 14px; }
+        .loc-expand {
+            display: inline-flex; align-items: center; gap: 6px;
+            padding: 4px 10px; border-radius: 999px; cursor: pointer;
+            font-size: 12px; font-weight: 600; font-family: inherit;
+            background: var(--bg-muted); color: var(--text-secondary);
+            border: 1px solid var(--border-color); white-space: nowrap;
+        }
+        .loc-expand:hover { color: var(--text-primary); }
+        .loc-detail-row[hidden] { display: none !important; }
+        .loc-detail-row > td { padding: 4px 8px 12px 8px; background: rgba(63, 106, 175, 0.07); }
+        .loc-subtable { width: 100%; border-collapse: collapse; }
+        .loc-subtable td { padding: 5px 8px; border-bottom: 1px solid var(--border-color); }
+        .loc-subtable tr:last-child td { border-bottom: 0; }
+        .loc-subtable .loc-label { font-size: 12px; color: var(--text-secondary); }
+        .loc-table { width: 100%; border-collapse: collapse; margin-bottom: 14px; }
+        .loc-table th {
+            text-align: left; padding: 8px; font-size: 12px; font-weight: 600;
+            color: var(--text-secondary); border-bottom: 2px solid var(--border-color);
+        }
+        .loc-table td { padding: 8px; border-bottom: 1px solid var(--border-color); vertical-align: middle; }
+        .loc-table input[type="text"],
+        .loc-table select {
+            width: 100%; padding: 6px 10px; border-radius: 6px; font-family: inherit;
+            font-size: 13px; background: var(--bg-muted); color: var(--text-primary);
+            border: 1px solid var(--border-color);
+        }
+        .loc-table .loc-label { font-family: monospace; color: var(--text-primary); }
+        .loc-table .loc-count {
+            display: inline-block; min-width: 28px; text-align: center;
+            padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 700;
+            background: var(--bg-muted); color: var(--text-secondary);
+            border: 1px solid var(--border-color);
+        }
+        .loc-table tr.loc-group-row td { background: rgba(63, 106, 175, 0.06); }
     </style>
 </head>
 <body>
@@ -2613,6 +2904,35 @@ try {
             </div>
         </div>
 
+        <div class="card">
+            <h2>📦 Export CSV des emplacements</h2>
+            <p>
+                Exporte la structure de rangement (casiers, tiroirs,
+                compartiments et types) au format <code>.csv</code>.
+                C'est ce qu'il faut transférer en premier vers une nouvelle base :
+                les libellés (<code>A1-1</code>, <code>CL-32</code>…) sont
+                portables, contrairement aux identifiants numériques.
+            </p>
+
+            <div class="download-row">
+                <a href="?download=locations" class="btn btn-success">📦 Télécharger les emplacements</a>
+            </div>
+
+            <div class="details">
+                <strong>Bon à savoir</strong>
+                <ul>
+                    <li>Colonnes : <code>label</code>, <code>casier</code>,
+                        <code>tiroir</code>, <code>compartiment</code>,
+                        <code>storage_type</code> et <code>description</code>.</li>
+                    <li>Réimportable avec le bloc <strong>Importer des emplacements</strong>
+                        ci-dessous : un emplacement déjà présent est mis à jour,
+                        les autres sont créés.</li>
+                    <li>Ordre conseillé pour migrer une base :
+                        <strong>emplacements</strong> puis <strong>composants</strong>.</li>
+                </ul>
+            </div>
+        </div>
+
         <p class="section-title">Restauration (import)</p>
 
         <div class="card">
@@ -2687,40 +3007,48 @@ try {
 
             <?php if ($showLocationPreview && !empty($_SESSION['compozit_pending_csv']['new_locations'])):
                 $newLocs = $_SESSION['compozit_pending_csv']['new_locations'];
+                $locationGroups = compozitGroupNewLocations($newLocs);
             ?>
                 <div class="warning" style="margin-top:18px;">
                     <strong>⚠️ Nouveaux emplacements détectés</strong><br>
-                    Les emplacements ci-dessous n'existent pas encore et seront
-                    créés automatiquement. Tu peux modifier leur nom avant de
-                    confirmer l'import.
+                    <?php echo count($newLocs); ?> case(s) à créer dans
+                    <?php echo count($locationGroups); ?> casier(s). Corrige au besoin le
+                    nom du casier principal : toutes ses cases sont renommées d'un coup.
+                    Le détail de chaque casier reste consultable.
                 </div>
 
-                <form method="post" style="margin-top:14px;">
+                <form method="post" style="margin-top:14px;" id="locPreviewForm">
                     <input type="hidden" name="action" value="confirm_csv_import">
-                    <table class="csv-locations-table" style="width:100%;border-collapse:collapse;margin-bottom:14px;">
+
+                    <div class="loc-preview-head">
+                        <strong>Casiers à créer</strong>
+                    </div>
+
+                    <table class="loc-table">
                         <thead>
-                            <tr style="border-bottom:2px solid #243858;">
-                                <th style="text-align:left;padding:8px;color:#93a4c0;font-size:0.8rem;">Emplacement d'origine (CSV)</th>
-                                <th style="text-align:left;padding:8px;color:#93a4c0;font-size:0.8rem;">Nom à créer (modifiable)</th>
-                                <th style="text-align:left;padding:8px;color:#93a4c0;font-size:0.8rem;">Type de rangement</th>
+                            <tr>
+                                <th>Casier détecté</th>
+                                <th>Nom complet (modifiable)</th>
+                                <th>Type de rangement</th>
+                                <th>Cases</th>
+                                <th></th>
                             </tr>
                         </thead>
-                        <tbody>
-                            <?php foreach ($newLocs as $orig => $default):
-                                $inputName = 'loc_' . $orig;
-                                $typeInputName = 'loc_type_' . $orig;
-                            ?>
-                                <tr style="border-bottom:1px solid #1f2b46;">
-                                    <td style="padding:8px;color:#e8eefb;font-family:monospace;"><?php echo htmlspecialchars($orig); ?></td>
-                                    <td style="padding:8px;">
+                        <?php foreach ($locationGroups as $group):
+                            $casier = $group['name'];
+                        ?>
+                            <tbody>
+                                <tr class="loc-group-row">
+                                    <td class="loc-label"><?php echo htmlspecialchars($casier, ENT_QUOTES, 'UTF-8'); ?></td>
+                                    <td>
                                         <input type="text"
-                                               name="<?php echo htmlspecialchars($inputName); ?>"
-                                               value="<?php echo htmlspecialchars($default); ?>"
-                                               style="width:100%;padding:6px 10px;background:#101a2d;border:1px solid #243858;border-radius:6px;color:#e8eefb;font-size:0.9rem;">
+                                               value="<?php echo htmlspecialchars($casier, ENT_QUOTES, 'UTF-8'); ?>"
+                                               data-loc-container
+                                               data-loc-group="<?php echo htmlspecialchars($casier, ENT_QUOTES, 'UTF-8'); ?>">
                                     </td>
-                                    <td style="padding:8px;">
-                                        <select name="<?php echo htmlspecialchars($typeInputName, ENT_QUOTES, 'UTF-8'); ?>"
-                                                style="width:100%;padding:6px 10px;background:#101a2d;border:1px solid #243858;border-radius:6px;color:#e8eefb;font-size:0.9rem;">
+                                    <td>
+                                        <select data-loc-container-type
+                                                data-loc-group="<?php echo htmlspecialchars($casier, ENT_QUOTES, 'UTF-8'); ?>">
                                             <?php foreach (getLocationStorageTypes() as $typeKey => $typeMeta): ?>
                                                 <option value="<?php echo htmlspecialchars($typeKey, ENT_QUOTES, 'UTF-8'); ?>">
                                                     <?php echo htmlspecialchars($typeMeta['label'], ENT_QUOTES, 'UTF-8'); ?>
@@ -2728,10 +3056,58 @@ try {
                                             <?php endforeach; ?>
                                         </select>
                                     </td>
+                                    <td>
+                                        <span class="loc-count"><?php echo (int) $group['count']; ?></span>
+                                    </td>
+                                    <td style="text-align:right;">
+                                        <button type="button" class="loc-expand"
+                                                data-loc-toggle="<?php echo htmlspecialchars($casier, ENT_QUOTES, 'UTF-8'); ?>">
+                                            <span data-loc-toggle-icon>▸</span> détail
+                                        </button>
+                                    </td>
                                 </tr>
-                            <?php endforeach; ?>
-                        </tbody>
+
+                                <?php /* Detail replie : une ligne par case, c'est ce bloc qui est envoye. */ ?>
+                                <tr class="loc-detail-row" hidden
+                                    data-loc-detail="<?php echo htmlspecialchars($casier, ENT_QUOTES, 'UTF-8'); ?>">
+                                    <td colspan="5">
+                                        <table class="loc-subtable">
+                                            <tbody>
+                                                <?php foreach ($group['items'] as $item):
+                                                    $orig = $item['label'];
+                                                ?>
+                                                    <tr>
+                                                        <td class="loc-label" style="width:24%;"><?php echo htmlspecialchars($orig, ENT_QUOTES, 'UTF-8'); ?></td>
+                                                        <td>
+                                                            <input type="text"
+                                                                   name="<?php echo htmlspecialchars('loc_' . $orig, ENT_QUOTES, 'UTF-8'); ?>"
+                                                                   value="<?php echo htmlspecialchars($orig, ENT_QUOTES, 'UTF-8'); ?>"
+                                                                   data-loc-item
+                                                                   data-loc-group="<?php echo htmlspecialchars($casier, ENT_QUOTES, 'UTF-8'); ?>"
+                                                                   data-loc-tiroir="<?php echo htmlspecialchars($item['tiroir'], ENT_QUOTES, 'UTF-8'); ?>"
+                                                                   data-loc-compartiment="<?php echo htmlspecialchars($item['compartiment'], ENT_QUOTES, 'UTF-8'); ?>">
+                                                        </td>
+                                                        <td style="width:30%;">
+                                                            <select name="<?php echo htmlspecialchars('loc_type_' . $orig, ENT_QUOTES, 'UTF-8'); ?>"
+                                                                    data-loc-item-type
+                                                                    data-loc-group="<?php echo htmlspecialchars($casier, ENT_QUOTES, 'UTF-8'); ?>">
+                                                                <?php foreach (getLocationStorageTypes() as $typeKey => $typeMeta): ?>
+                                                                    <option value="<?php echo htmlspecialchars($typeKey, ENT_QUOTES, 'UTF-8'); ?>">
+                                                                        <?php echo htmlspecialchars($typeMeta['label'], ENT_QUOTES, 'UTF-8'); ?>
+                                                                    </option>
+                                                                <?php endforeach; ?>
+                                                            </select>
+                                                        </td>
+                                                    </tr>
+                                                <?php endforeach; ?>
+                                            </tbody>
+                                        </table>
+                                    </td>
+                                </tr>
+                            </tbody>
+                        <?php endforeach; ?>
                     </table>
+
                     <div style="display:flex;gap:10px;flex-wrap:wrap;">
                         <button type="submit" class="btn btn-primary">✅ Confirmer l'import</button>
                         <button type="submit" name="action" value="cancel_csv_import" class="btn btn-ghost">❌ Annuler</button>
@@ -2753,6 +3129,35 @@ try {
                         les lignes importees sont rattachees a l'utilisateur connecte.</li>
                 </ul>
             </div>
+        </div>
+
+        <div class="card">
+            <h2>📦 Importer des emplacements en CSV</h2>
+            <p>
+                Sélectionne un fichier <code>.csv</code> produit par
+                <strong>Export CSV des emplacements</strong> (ou une liste
+                équivalente). Les emplacements déjà présents pour ton compte
+                sont mis à jour, les autres sont créés.
+            </p>
+
+            <div class="warning">
+                ⚠️ <strong>Import des emplacements uniquement</strong> :
+                ce mode ne touche pas aux composants. Il attend au minimum une
+                colonne <code>casier</code>, ou bien une colonne
+                <code>label</code> / <code>location</code> (libellé
+                <code>A1-1</code>, <code>CL-32</code>…). Les colonnes
+                <code>tiroir</code>, <code>compartiment</code>,
+                <code>storage_type</code> et <code>description</code> sont
+                reprises si elles sont présentes.
+            </div>
+
+            <form method="post" enctype="multipart/form-data"
+                  onsubmit="return confirm('Créer ou mettre à jour les emplacements contenus dans ce fichier CSV ?');">
+                <input type="hidden" name="action" value="import_locations">
+                <input type="hidden" name="MAX_FILE_SIZE" value="20971520">
+                <input type="file" name="locations_file" accept=".csv,.txt,.tsv" required>
+                <button type="submit" class="btn btn-primary">📦 Importer les emplacements</button>
+            </form>
         </div>
 
         <?php if (!empty($lastImportIds)): ?>
@@ -2886,6 +3291,99 @@ try {
             totals = { enriched: 0, paramsAdded: 0 };
             step(true);
         });
+    })();
+    </script>
+
+    <script>
+    /* Apercu d'import : un bloc par casier principal, detail replie.
+       Les cases restent dans le formulaire (c'est leur nom qui est envoye) ;
+       le champ « Nom complet » d'un casier reecrit le libelle de toutes ses
+       cases en conservant le tiroir et le compartiment. */
+    (function () {
+        var form = document.getElementById('locPreviewForm');
+        if (!form) { return; }
+
+        var items = form.querySelectorAll('[data-loc-item]');
+        var itemTypes = form.querySelectorAll('[data-loc-item-type]');
+        var containers = form.querySelectorAll('[data-loc-container]');
+        var containerTypes = form.querySelectorAll('[data-loc-container-type]');
+        var toggles = form.querySelectorAll('[data-loc-toggle]');
+        if (!items.length || !containers.length) { return; }
+
+        function inGroup(element, group) {
+            return element.getAttribute('data-loc-group') === group;
+        }
+
+        function findIn(list, group) {
+            for (var i = 0; i < list.length; i++) {
+                if (inGroup(list[i], group)) { return list[i]; }
+            }
+            return null;
+        }
+
+        /* Meme regle que compozitCsvLocationLabel cote PHP (rangement non plat). */
+        function buildLabel(casier, tiroir, compartiment) {
+            if (casier !== '' && tiroir !== '' && compartiment !== '') {
+                return casier + tiroir + '-' + compartiment;
+            }
+
+            var parts = [];
+            if (casier !== '') { parts.push(casier); }
+            if (tiroir !== '') { parts.push(tiroir); }
+            if (compartiment !== '') { parts.push(compartiment); }
+            return parts.join('-');
+        }
+
+        /* Renomme toutes les cases d'un casier en gardant tiroir/compartiment. */
+        function syncGroup(group) {
+            var field = findIn(containers, group);
+            if (!field) { return; }
+
+            for (var i = 0; i < items.length; i++) {
+                if (!inGroup(items[i], group)) { continue; }
+                items[i].value = buildLabel(
+                    field.value,
+                    items[i].getAttribute('data-loc-tiroir') || '',
+                    items[i].getAttribute('data-loc-compartiment') || ''
+                );
+            }
+        }
+
+        /* Le type choisi pour le casier s'applique a toutes ses cases. */
+        function syncGroupType(group) {
+            var field = findIn(containerTypes, group);
+            if (!field) { return; }
+
+            for (var i = 0; i < itemTypes.length; i++) {
+                if (!inGroup(itemTypes[i], group)) { continue; }
+                itemTypes[i].value = field.value;
+            }
+        }
+
+        for (var c = 0; c < containers.length; c++) {
+            containers[c].addEventListener('input', function () {
+                syncGroup(this.getAttribute('data-loc-group'));
+            });
+        }
+
+        for (var t = 0; t < containerTypes.length; t++) {
+            containerTypes[t].addEventListener('change', function () {
+                syncGroupType(this.getAttribute('data-loc-group'));
+            });
+        }
+
+        for (var b = 0; b < toggles.length; b++) {
+            toggles[b].addEventListener('click', function () {
+                var group = this.getAttribute('data-loc-toggle');
+                var detail = form.querySelector('[data-loc-detail="' + group + '"]');
+                if (!detail) { return; }
+
+                detail.hidden = !detail.hidden;
+
+                var icon = this.querySelector('[data-loc-toggle-icon]');
+                if (icon) { icon.textContent = detail.hidden ? '▸' : '▾'; }
+            });
+        }
     })();
     </script>
 </body>

@@ -511,7 +511,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         $isFlatLocation = in_array($location['storage_type'] ?? '', ['boite', 'classeur', 'etagere'], true);
                         $locationCode = $isFlatLocation
                             ? $location['casier'] . '-' . $location['compartiment']
-                            : $location['casier'] . '-' . $location['tiroir'] . '-' . $location['compartiment'];
+                            : $location['casier'] . $location['tiroir'] . '-' . $location['compartiment'];
                         echo htmlspecialchars($locationCode);
                     ?>
                 </div>

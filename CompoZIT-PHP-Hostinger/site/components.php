@@ -72,6 +72,18 @@ $equivalentMatches = [];
 $equivalentParamRowsMap = [];
 $hasEquivalentSearch = false;
 
+// Listes pour l'edition groupee (barre de selection multiple)
+$stmt = $pdo->prepare("SELECT name FROM manufacturers WHERE owner = ? ORDER BY name");
+$stmt->execute([$_SESSION['user_id']]);
+$bulkManufacturers = $stmt->fetchAll(PDO::FETCH_COLUMN);
+
+$stmt = $pdo->prepare("SELECT id, name FROM suppliers WHERE owner = ? ORDER BY name");
+$stmt->execute([$_SESSION['user_id']]);
+$bulkSuppliers = $stmt->fetchAll();
+
+// Liste des packages existants (meme source que le champ package de edit_component.php)
+$bulkPackages = $pdo->query("SELECT name FROM packages ORDER BY name")->fetchAll(PDO::FETCH_COLUMN);
+
 if ($subcategory_filter) {
     $equivalentDefinitions = compozitGetParamDefinitions($pdo, $subcategory_filter);
     foreach ($equivalentDefinitions as $definition) {
@@ -328,6 +340,154 @@ if ($subcategory_filter) {
 
         .components-table tr:hover {
             background: var(--bg-subtle);
+        }
+
+        /* --- Selection multiple et edition groupee --------------------------- */
+        .components-table th.col-select,
+        .components-table td.col-select {
+            width: 38px;
+            text-align: center;
+            padding-left: 8px;
+            padding-right: 4px;
+        }
+
+        .row-select,
+        .select-all {
+            width: 17px;
+            height: 17px;
+            cursor: pointer;
+            accent-color: #667eea;
+            vertical-align: middle;
+        }
+
+        .components-table tr.is-selected {
+            background: rgba(102, 126, 234, 0.12);
+        }
+
+        .bulk-bar {
+            display: none;
+            background: var(--bg-card);
+            border: 2px solid #667eea;
+            border-radius: 10px;
+            padding: 16px 18px;
+            margin-bottom: 20px;
+            box-shadow: 0 4px 18px rgba(102, 126, 234, 0.18);
+        }
+
+        .bulk-bar.visible {
+            display: block;
+        }
+
+        .bulk-bar-header {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 10px;
+            margin-bottom: 14px;
+        }
+
+        .bulk-bar-count {
+            font-weight: bold;
+            color: var(--text-primary);
+            font-size: 15px;
+        }
+
+        .bulk-bar-count span {
+            color: #667eea;
+        }
+
+        .bulk-bar-hint {
+            color: var(--text-secondary);
+            font-size: 12.5px;
+        }
+
+        .bulk-spacer {
+            flex: 1 1 auto;
+        }
+
+        .bulk-fields {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+            gap: 12px 16px;
+        }
+
+        .bulk-field {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            position: relative;
+        }
+
+        .bulk-field > label {
+            font-size: 12.5px;
+            font-weight: bold;
+            color: var(--text-secondary);
+        }
+
+        .bulk-field input,
+        .bulk-field select {
+            width: 100%;
+            padding: 8px 10px;
+            border: 1px solid var(--border-color);
+            border-radius: 6px;
+            font-size: 14px;
+            background: var(--bg-subtle);
+            color: var(--text-primary);
+            font-family: inherit;
+        }
+
+        .bulk-field input:focus,
+        .bulk-field select:focus {
+            outline: none;
+            border-color: #667eea;
+            box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.15);
+        }
+
+        .bulk-suggestions {
+            position: absolute;
+            top: 100%;
+            left: 0;
+            right: 0;
+            z-index: 60;
+            background: var(--bg-card);
+            border: 1px solid var(--border-color);
+            border-radius: 6px;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+            max-height: 200px;
+            overflow-y: auto;
+            display: none;
+        }
+
+        .bulk-suggestions div {
+            padding: 8px 10px;
+            cursor: pointer;
+            font-size: 14px;
+            color: var(--text-primary);
+        }
+
+        .bulk-suggestions div:hover {
+            background: rgba(102, 126, 234, 0.15);
+        }
+
+        .bulk-image-preview {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .bulk-image-preview img {
+            width: 36px;
+            height: 36px;
+            object-fit: cover;
+            border-radius: 5px;
+            border: 1px solid var(--border-color);
+        }
+
+        .bulk-actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+            margin-top: 14px;
         }
 
         .quantity-badge {
@@ -942,11 +1102,11 @@ if ($subcategory_filter) {
 
             .components-table tr {
                 display: grid;
-                grid-template-columns: 64px minmax(0, 1fr) auto;
+                grid-template-columns: 30px 64px minmax(0, 1fr) auto;
                 grid-template-areas:
-                    "img name qty"
-                    "img loc  qty"
-                    "act act  act";
+                    "chk img name qty"
+                    "chk img loc  qty"
+                    "act act act  act";
                 gap: 4px 14px;
                 align-items: center;
                 background: #0d182c;
@@ -966,14 +1126,15 @@ if ($subcategory_filter) {
                 border-bottom: 0 !important;
             }
 
-            .components-table td:nth-child(1) { grid-area: img; }
-            .components-table td:nth-child(2) { grid-area: name; }
-            .components-table td:nth-child(2) strong { font-size: 15.5px; color: #e8eefb; }
-            .components-table td:nth-child(7) { grid-area: qty; justify-self: end; }
-            .components-table td:nth-child(10) { grid-area: loc; font-size: 13px; color: #93a4c0; }
-            .components-table td:nth-child(10)::before { content: "📍 "; }
+            .components-table td:nth-child(1) { grid-area: chk; align-self: center; }
+            .components-table td:nth-child(2) { grid-area: img; }
+            .components-table td:nth-child(3) { grid-area: name; }
+            .components-table td:nth-child(3) strong { font-size: 15.5px; color: #e8eefb; }
+            .components-table td:nth-child(8) { grid-area: qty; justify-self: end; }
+            .components-table td:nth-child(11) { grid-area: loc; font-size: 13px; color: #93a4c0; }
+            .components-table td:nth-child(11)::before { content: "📍 "; }
 
-            .components-table td:nth-child(13) {
+            .components-table td:nth-child(14) {
                 grid-area: act;
                 margin-top: 10px;
                 padding-top: 10px !important;
@@ -984,16 +1145,16 @@ if ($subcategory_filter) {
                 gap: 6px;
             }
 
-            .components-table td:nth-child(13) .btn {
+            .components-table td:nth-child(14) .btn {
                 margin-right: 0 !important;
             }
 
             /* Colonnes secondaires masquées sur téléphone */
-            .components-table td:nth-child(4),
             .components-table td:nth-child(5),
             .components-table td:nth-child(6),
-            .components-table td:nth-child(11),
-            .components-table td:nth-child(12) {
+            .components-table td:nth-child(7),
+            .components-table td:nth-child(12),
+            .components-table td:nth-child(13) {
                 display: none;
             }
 
@@ -1146,6 +1307,26 @@ if ($subcategory_filter) {
         .component-image:hover {
             transform: scale(1.05);
             box-shadow: 0 4px 8px rgba(0,0,0,0.2);
+        }
+
+        /* Apercu agrandi de l'image au survol (affiche hors du tableau pour ne pas etre rogne) */
+        .image-hover-preview {
+            position: fixed;
+            z-index: 9999;
+            display: none;
+            padding: 6px;
+            background: var(--bg-card);
+            border: 1px solid var(--border-color);
+            border-radius: 8px;
+            box-shadow: 0 12px 30px rgba(0, 0, 0, 0.4);
+            pointer-events: none;
+        }
+
+        .image-hover-preview img {
+            display: block;
+            max-width: 260px;
+            max-height: 260px;
+            border-radius: 4px;
         }
 
         .no-image-placeholder {
@@ -1754,9 +1935,73 @@ if ($subcategory_filter) {
                     <p>Commencez par ajouter votre premier composant électronique !</p>
                 </div>
             <?php else: ?>
+                <!-- Barre d'edition groupee : apparait des qu'un composant est coche -->
+                <div class="bulk-bar" id="bulkBar">
+                    <div class="bulk-bar-header">
+                        <div class="bulk-bar-count">✅ <span id="bulkCount">0</span> composant(s) sélectionné(s)</div>
+                        <div class="bulk-spacer"></div>
+                        <div class="bulk-bar-hint">Seuls les champs remplis sont modifiés.</div>
+                    </div>
+                    <div class="bulk-fields">
+                        <div class="bulk-field">
+                            <label for="bulkManufacturer">Fabricant</label>
+                            <input type="text" id="bulkManufacturer" autocomplete="off" placeholder="Laisser vide = inchangé">
+                            <div class="bulk-suggestions" id="bulkManufacturerSuggestions"></div>
+                        </div>
+                        <div class="bulk-field">
+                            <label for="bulkPackage">Package</label>
+                            <input type="text" id="bulkPackage" autocomplete="off" placeholder="Laisser vide = inchangé">
+                            <div class="bulk-suggestions" id="bulkPackageSuggestions"></div>
+                        </div>
+                        <div class="bulk-field">
+                            <label for="bulkCategoryHead">Catégorie principale</label>
+                            <select id="bulkCategoryHead">
+                                <option value="">— Ne pas modifier —</option>
+                                <?php foreach ($categories as $cat): ?>
+                                    <option value="<?php echo (int) $cat['id']; ?>"><?php echo htmlspecialchars($cat['name']); ?></option>
+                                <?php endforeach; ?>
+                            </select>
+                        </div>
+                        <div class="bulk-field">
+                            <label for="bulkSubcategory">Sous-catégorie</label>
+                            <select id="bulkSubcategory" disabled>
+                                <option value="">— Ne pas modifier —</option>
+                            </select>
+                        </div>
+                        <div class="bulk-field">
+                            <label for="bulkSupplier">Fournisseur</label>
+                            <select id="bulkSupplier">
+                                <option value="">— Ne pas modifier —</option>
+                                <?php foreach ($bulkSuppliers as $sup): ?>
+                                    <option value="<?php echo (int) $sup['id']; ?>"><?php echo htmlspecialchars($sup['name']); ?></option>
+                                <?php endforeach; ?>
+                            </select>
+                        </div>
+                        <div class="bulk-field">
+                            <label for="bulkDatasheet">Datasheet (URL)</label>
+                            <input type="text" id="bulkDatasheet" autocomplete="off" placeholder="Laisser vide = inchangé">
+                        </div>
+                        <div class="bulk-field">
+                            <label>Image</label>
+                            <div class="bulk-image-preview">
+                                <img id="bulkImagePreview" src="" alt="" style="display: none;">
+                                <button type="button" class="btn btn-info" id="bulkImageBtn" style="font-size: 13px; padding: 8px 12px;">🖼️ Choisir…</button>
+                            </div>
+                            <span id="bulkImageStatus" class="bulk-bar-hint"></span>
+                            <input type="hidden" id="bulkImagePath" value="">
+                            <input type="hidden" id="bulkClearImage" value="0">
+                        </div>
+                    </div>
+                    <div class="bulk-actions">
+                        <button type="button" class="btn btn-primary" id="bulkApplyBtn">✔️ Appliquer aux composants sélectionnés</button>
+                        <button type="button" class="btn btn-secondary" id="bulkClearBtn">Annuler la sélection</button>
+                    </div>
+                </div>
+
                 <table class="components-table">
                     <thead>
                         <tr>
+                            <th class="col-select"><input type="checkbox" class="select-all" id="selectAllComponents" title="Tout sélectionner" aria-label="Tout sélectionner"></th>
                             <th>Image</th>
                             <th>Nom</th>
                             <th style="display: none;">Fabricant</th>
@@ -1778,7 +2023,10 @@ if ($subcategory_filter) {
                                 $componentParamRows = $componentParamRowsMap[(int) $component['id']] ?? [];
                                 $componentParamSummary = compozitBuildParamSummary($componentParamRows, 6);
                             ?>
-                            <tr>
+                            <tr data-id="<?php echo (int) $component['id']; ?>">
+                                <td class="col-select">
+                                    <input type="checkbox" class="row-select" value="<?php echo (int) $component['id']; ?>" aria-label="Sélectionner ce composant">
+                                </td>
                                 <td>
                                     <?php if ($component['image_path']): ?>
                                         <img src="<?php echo htmlspecialchars($component['image_path']); ?>" alt="Image du composant" class="component-image" style="width: 50px; height: 50px; object-fit: cover; border-radius: 5px;" onclick="openImageModal(<?php echo $component['id']; ?>)" title="Cliquer pour changer l'image">
@@ -1815,7 +2063,7 @@ if ($subcategory_filter) {
                                             $isFlatLocation = in_array($component['storage_type'] ?? '', ['boite', 'classeur', 'etagere'], true);
                                             $componentLocation = $isFlatLocation
                                                 ? $component['casier'] . '-' . $component['compartiment']
-                                                : $component['casier'] . '-' . $component['tiroir'] . '-' . $component['compartiment'];
+                                                : $component['casier'] . $component['tiroir'] . '-' . $component['compartiment'];
                                             echo htmlspecialchars($componentLocation);
                                         ?>
                                     <?php else: ?>
@@ -2027,9 +2275,12 @@ if ($subcategory_filter) {
         
         // Variable globale pour stocker l'ID du composant en cours de modification
         let currentComponentId = null;
+        // Renseigne la liste des composants ciblés quand la modal sert a l'edition groupee
+        let bulkImageIds = null;
         
         // Fonctions pour la modal d'images
         function openImageModal(componentId) {
+            bulkImageIds = null;
             currentComponentId = componentId;
             document.getElementById('imageModal').style.display = 'block';
             loadImages();
@@ -2038,6 +2289,7 @@ if ($subcategory_filter) {
         function closeImageModal() {
             document.getElementById('imageModal').style.display = 'none';
             currentComponentId = null;
+            bulkImageIds = null;
         }
         
         function loadImages() {
@@ -2069,6 +2321,12 @@ if ($subcategory_filter) {
         }
         
         function selectImage(imagePath) {
+            // Mode edition groupee : l'image choisie est mise en attente puis appliquee
+            if (bulkImageIds) {
+                stageBulkImage(imagePath);
+                return;
+            }
+
             if (!currentComponentId) {
                 alert('Erreur: Aucun composant sélectionné');
                 return;
@@ -2097,6 +2355,14 @@ if ($subcategory_filter) {
         }
         
         function removeImage() {
+            // Mode edition groupee : on vide l'image mise en attente
+            if (bulkImageIds) {
+                if (confirm('Retirer l\'image des composants sélectionnés ?')) {
+                    stageBulkImage('');
+                }
+                return;
+            }
+
             if (!currentComponentId) {
                 alert('Erreur: Aucun composant sélectionné');
                 return;
@@ -2462,6 +2728,247 @@ if ($subcategory_filter) {
                  input.focus();
              });
          })();
+
+        // Mode edition groupee : etat de l'image mise en attente pour la selection
+        function setBulkImageState(imagePath, clearImage, statusText) {
+            var imageInput = document.getElementById('bulkImagePath');
+            var clearInput = document.getElementById('bulkClearImage');
+            var preview = document.getElementById('bulkImagePreview');
+            var status = document.getElementById('bulkImageStatus');
+            if (!imageInput) { return; }
+
+            imageInput.value = imagePath || '';
+            clearInput.value = clearImage ? '1' : '0';
+
+            if (imagePath) {
+                preview.src = imagePath;
+                preview.style.display = 'block';
+            } else {
+                preview.style.display = 'none';
+                preview.removeAttribute('src');
+            }
+            if (status) { status.textContent = statusText || ''; }
+        }
+
+        // Image choisie dans la modal (mode groupe) : mise en attente / suppression
+        function stageBulkImage(imagePath) {
+            if (imagePath) {
+                setBulkImageState(imagePath, false, 'Nouvelle image prête à être appliquée');
+            } else {
+                setBulkImageState('', true, 'Suppression d\'image en attente');
+            }
+            closeImageModal();
+        }
+
+        /* ======================= Edition groupee (selection multiple) ========= */
+        (function () {
+            var table = document.querySelector('.components-table');
+            var bar = document.getElementById('bulkBar');
+            if (!table || !bar) { return; }
+
+            var rowChecks = Array.prototype.slice.call(table.querySelectorAll('.row-select'));
+            var selectAll = document.getElementById('selectAllComponents');
+            var countEl = document.getElementById('bulkCount');
+            var applyBtn = document.getElementById('bulkApplyBtn');
+            var clearSelectionBtn = document.getElementById('bulkClearBtn');
+
+            var manufacturerInput = document.getElementById('bulkManufacturer');
+            var manufacturerBox = document.getElementById('bulkManufacturerSuggestions');
+            var packageInput = document.getElementById('bulkPackage');
+            var packageBox = document.getElementById('bulkPackageSuggestions');
+            var headSelect = document.getElementById('bulkCategoryHead');
+            var subSelect = document.getElementById('bulkSubcategory');
+            var supplierSelect = document.getElementById('bulkSupplier');
+            var datasheetInput = document.getElementById('bulkDatasheet');
+            var imageInput = document.getElementById('bulkImagePath');
+            var clearImageInput = document.getElementById('bulkClearImage');
+            var imageBtn = document.getElementById('bulkImageBtn');
+
+            var applyBtnDefault = applyBtn.textContent;
+
+            var MANUFACTURERS = <?php echo json_encode(array_values($bulkManufacturers), JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
+            var PACKAGES = <?php echo json_encode(array_values($bulkPackages), JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
+
+            function visibleChecks() {
+                return rowChecks.filter(function (cb) {
+                    var row = cb.closest('tr');
+                    return row && row.style.display !== 'none';
+                });
+            }
+
+            function selectedIds() {
+                return rowChecks.filter(function (cb) { return cb.checked; })
+                               .map(function (cb) { return cb.value; });
+            }
+
+            function refresh() {
+                var ids = selectedIds();
+                countEl.textContent = ids.length;
+                bar.classList.toggle('visible', ids.length > 0);
+
+                rowChecks.forEach(function (cb) {
+                    var row = cb.closest('tr');
+                    if (row) { row.classList.toggle('is-selected', cb.checked); }
+                });
+
+                if (selectAll) {
+                    var vis = visibleChecks();
+                    var checked = vis.filter(function (cb) { return cb.checked; }).length;
+                    selectAll.checked = vis.length > 0 && checked === vis.length;
+                    selectAll.indeterminate = checked > 0 && checked < vis.length;
+                }
+            }
+
+            rowChecks.forEach(function (cb) { cb.addEventListener('change', refresh); });
+
+            if (selectAll) {
+                selectAll.addEventListener('change', function () {
+                    var on = selectAll.checked;
+                    visibleChecks().forEach(function (cb) { cb.checked = on; });
+                    refresh();
+                });
+            }
+
+            clearSelectionBtn.addEventListener('click', function () {
+                rowChecks.forEach(function (cb) { cb.checked = false; });
+                refresh();
+            });
+
+            // Categorie principale -> sous-categories en cascade
+            headSelect.addEventListener('change', function () {
+                subSelect.innerHTML = '<option value="">— Ne pas modifier —</option>';
+                var headId = headSelect.value;
+                if (!headId) { subSelect.disabled = true; return; }
+
+                var subs = (typeof subcategoriesData !== 'undefined' && subcategoriesData[headId]) || [];
+                subs.forEach(function (sub) {
+                    var opt = document.createElement('option');
+                    opt.value = sub.id;
+                    opt.textContent = sub.name;
+                    subSelect.appendChild(opt);
+                });
+                subSelect.disabled = false;
+                if (subs.length === 1) { subSelect.value = String(subs[0].id); }
+            });
+
+            // Liste deroulante des valeurs existantes, filtrable a la frappe
+            function setupAutocomplete(input, box, list, onSelect) {
+                function render(filter) {
+                    var needle = (filter || '').trim().toLowerCase();
+                    var out = needle
+                        ? list.filter(function (n) { return n.toLowerCase().indexOf(needle) !== -1; })
+                        : list;
+
+                    box.innerHTML = '';
+                    if (!out.length) { box.style.display = 'none'; return; }
+
+                    out.slice(0, 100).forEach(function (name) {
+                        var div = document.createElement('div');
+                        div.textContent = name;
+                        div.addEventListener('mousedown', function (e) {
+                            e.preventDefault();
+                            input.value = name;
+                            box.style.display = 'none';
+                            if (typeof onSelect === 'function') { onSelect(name); }
+                        });
+                        box.appendChild(div);
+                    });
+                    box.style.display = 'block';
+                }
+
+                input.addEventListener('focus', function () { render(''); });
+                input.addEventListener('input', function () { render(input.value); });
+                input.addEventListener('blur', function () {
+                    setTimeout(function () { box.style.display = 'none'; }, 150);
+                });
+            }
+
+            // Reprend l'image du package si img/<package>.<ext> existe deja
+            function autoImageFromPackage(packageName) {
+                var extensions = ['png', 'jpg', 'jpeg', 'svg', 'webp'];
+                var index = 0;
+
+                function testNext() {
+                    if (!packageName || index >= extensions.length) {
+                        setBulkImageState('', false, 'Aucune image existante pour ce package — utilisez « Choisir… » pour importer.');
+                        return;
+                    }
+
+                    var path = 'img/' + packageName + '.' + extensions[index];
+                    var probe = new Image();
+                    probe.onload = function () {
+                        setBulkImageState(path, false, '✓ Image du package détectée automatiquement');
+                    };
+                    probe.onerror = function () { index += 1; testNext(); };
+                    probe.src = path;
+                }
+
+                testNext();
+            }
+
+            setupAutocomplete(manufacturerInput, manufacturerBox, MANUFACTURERS);
+            setupAutocomplete(packageInput, packageBox, PACKAGES, autoImageFromPackage);
+
+            // Image : choisie dans la modal (mode groupe) puis mise en attente
+            imageBtn.addEventListener('click', function () {
+                var ids = selectedIds();
+                if (!ids.length) { return; }
+                bulkImageIds = ids;
+                currentComponentId = null;
+                document.getElementById('imageModal').style.display = 'block';
+                loadImages();
+            });
+
+            applyBtn.addEventListener('click', function () {
+                var ids = selectedIds();
+                if (!ids.length) { return; }
+
+                var manufacturer = manufacturerInput.value.trim();
+                var pack = packageInput.value.trim();
+                var datasheet = datasheetInput.value.trim();
+                var category = subSelect.value;
+                var supplier = supplierSelect.value;
+                var imagePath = imageInput.value.trim();
+                var clearImage = clearImageInput.value === '1';
+
+                if (!manufacturer && !pack && !datasheet && !category && !supplier && !imagePath && !clearImage) {
+                    alert('Renseignez au moins un champ à modifier.');
+                    return;
+                }
+
+                var fd = new FormData();
+                ids.forEach(function (id) { fd.append('ids[]', id); });
+                if (manufacturer) { fd.append('manufacturer', manufacturer); }
+                if (pack) { fd.append('package', pack); }
+                if (category) { fd.append('category', category); }
+                if (supplier) { fd.append('supplier_id', supplier); }
+                if (datasheet) { fd.append('datasheet', datasheet); }
+                if (imagePath) { fd.append('image_path', imagePath); }
+                if (clearImage) { fd.append('clear_image', '1'); }
+
+                applyBtn.disabled = true;
+                applyBtn.textContent = 'Application…';
+
+                fetch('bulk_update_components.php', { method: 'POST', body: fd })
+                    .then(function (r) { return r.json(); })
+                    .then(function (data) {
+                        if (data.success) {
+                            location.reload();
+                        } else {
+                            alert('Erreur : ' + (data.error || 'Erreur inconnue'));
+                            applyBtn.disabled = false;
+                            applyBtn.textContent = applyBtnDefault;
+                        }
+                    })
+                    .catch(function () {
+                        alert('Erreur de communication avec le serveur');
+                        applyBtn.disabled = false;
+                        applyBtn.textContent = applyBtnDefault;
+                    });
+            });
+
+            refresh();
+        })();
          
          // Fonctions pour la gestion des catégories
          function selectCategory(categoryId) {
@@ -2648,6 +3155,73 @@ if ($subcategory_filter) {
             init();
         }
     })();
+    </script>
+
+    <!-- Apercu agrandi de l'image au survol -->
+    <div class="image-hover-preview" id="imageHoverPreview"><img src="" alt=""></div>
+
+    <script>
+        (function () {
+            var preview = document.getElementById('imageHoverPreview');
+            if (!preview) { return; }
+            var previewImg = preview.querySelector('img');
+            var current = null;
+            var lastX = 0;
+            var lastY = 0;
+
+            function place(x, y) {
+                lastX = x;
+                lastY = y;
+                var margin = 18;
+                var w = preview.offsetWidth;
+                var h = preview.offsetHeight;
+                var left = x + margin;
+                var top = y + margin;
+
+                if (left + w > window.innerWidth - 10) { left = x - w - margin; }
+                if (top + h > window.innerHeight - 10) { top = y - h - margin; }
+
+                preview.style.left = Math.max(10, left) + 'px';
+                preview.style.top = Math.max(10, top) + 'px';
+            }
+
+            // Re-positionne une fois l'image chargee (taille connue)
+            previewImg.addEventListener('load', function () {
+                if (current) { place(lastX, lastY); }
+            });
+
+            document.addEventListener('mouseover', function (e) {
+                var img = e.target.closest ? e.target.closest('img.component-image') : null;
+                if (!img || !img.getAttribute('src') || img === current) { return; }
+
+                current = img;
+                previewImg.src = img.getAttribute('src');
+                preview.style.display = 'block';
+                preview.style.visibility = 'hidden';
+                place(e.clientX, e.clientY);
+                preview.style.visibility = 'visible';
+            });
+
+            document.addEventListener('mousemove', function (e) {
+                if (current) { place(e.clientX, e.clientY); }
+            });
+
+            document.addEventListener('mouseout', function (e) {
+                var img = e.target.closest ? e.target.closest('img.component-image') : null;
+                if (img && img === current) {
+                    current = null;
+                    preview.style.display = 'none';
+                }
+            });
+
+            // Evite un apercu "fige" si l'utilisateur fait defiler la page
+            window.addEventListener('scroll', function () {
+                if (current) {
+                    current = null;
+                    preview.style.display = 'none';
+                }
+            }, true);
+        })();
     </script>
 </body>
 </html>

@@ -129,6 +129,15 @@ try {
                 ]);
                 
                 if ($result) {
+                    // Enregistrer le fabricant pour qu'il apparaisse dans manufacturers.php.
+                    if ($manufacturer !== '') {
+                        try {
+                            $stmtManu = $pdo->prepare("INSERT IGNORE INTO manufacturers (name, owner) VALUES (?, ?)");
+                            $stmtManu->execute([$manufacturer, (int) $_SESSION['user_id']]);
+                        } catch (PDOException $e) {
+                        }
+                    }
+
                     compozitSaveComponentParams($pdo, $component_id, $category, $_POST);
 
                     // Créer le boîtier s'il n'existe pas encore, et enregistrer son image
@@ -444,6 +453,8 @@ $locations = $stmt->fetchAll();
         }
         .autocomplete-suggestions {
             position: absolute;
+            top: 100%;
+            left: 0;
             background: var(--bg-card);
             border: 1px solid var(--border-color);
             border-top: none;
@@ -789,7 +800,7 @@ $locations = $stmt->fetchAll();
                     </div>
                     <div class="form-group autocomplete-wrapper">
                         <label for="manufacturer">Fabricant</label>
-                        <input type="text" id="manufacturer" name="manufacturer" value="<?php echo htmlspecialchars($component['manufacturer'] ?? ''); ?>" autocomplete="off">
+                        <input type="text" id="manufacturer" name="manufacturer" value="<?php echo htmlspecialchars($component['manufacturer'] ?? '', ENT_QUOTES, 'UTF-8'); ?>" autocomplete="off" placeholder="Tape pour filtrer, ou clique dans la liste">
                         <div id="manufacturer-suggestions" class="autocomplete-suggestions"></div>
                     </div>
                     <div class="form-group autocomplete-wrapper">
@@ -1212,51 +1223,45 @@ $locations = $stmt->fetchAll();
              });
          }
          
+         function selectPackage(packageName) {
+             document.getElementById('package').value = packageName;
+             document.getElementById('package-suggestions').style.display = 'none';
+             checkAndSetPackageImage(packageName);
+         }
+         
          function setupManufacturerAutocomplete() {
              const manuInput = document.getElementById('manufacturer');
              const suggestionsDiv = document.getElementById('manufacturer-suggestions');
              if (!manuInput || !suggestionsDiv) return;
              const manuList = Array.isArray(MANUFACTURERS_LIST) ? MANUFACTURERS_LIST : [];
-             
-             manuInput.addEventListener('input', function() {
-                 const query = this.value.trim().toLowerCase();
-                 if (query.length === 0) {
+
+             function render(filter) {
+                 const query = (filter || '').trim().toLowerCase();
+                 const matches = (query === '' ? manuList : manuList.filter(m => m.toLowerCase().includes(query))).slice(0, 50);
+
+                 if (matches.length === 0) {
                      suggestionsDiv.innerHTML = '';
                      suggestionsDiv.style.display = 'none';
                      return;
                  }
-                 
-                 const matches = manuList.filter(m => m.toLowerCase().includes(query)).slice(0, 20);
-                 
-                 if (matches.length > 0) {
-                     suggestionsDiv.innerHTML = matches.map(m => 
-                         `<div class="suggestion-item" onclick="selectManufacturer('${m.replace(/'/g, "\\'")}')">${m}</div>`
-                     ).join('');
-                     suggestionsDiv.style.display = 'block';
-                 } else {
-                     suggestionsDiv.innerHTML = '';
-                     suggestionsDiv.style.display = 'none';
-                 }
-             });
-             
-             document.addEventListener('click', function(e) {
-                 if (!manuInput.contains(e.target) && !suggestionsDiv.contains(e.target)) {
-                     suggestionsDiv.style.display = 'none';
-                 }
+
+                 suggestionsDiv.innerHTML = matches.map(m =>
+                     `<div class="suggestion-item" onclick="selectManufacturer('${m.replace(/'/g, "\\'")}')">${m}</div>`
+                 ).join('');
+                 suggestionsDiv.style.display = 'block';
+             }
+
+             // Afficher tous les fabricants existants des le focus, puis filtrer a la frappe.
+             manuInput.addEventListener('focus', function() { render(''); });
+             manuInput.addEventListener('input', function() { render(this.value); });
+             manuInput.addEventListener('blur', function() {
+                 setTimeout(function() { suggestionsDiv.style.display = 'none'; }, 150);
              });
          }
-         
-         function selectManufacturer(manufacturerName) {
-             const el = document.getElementById('manufacturer');
-             if (el) el.value = manufacturerName;
-             const div = document.getElementById('manufacturer-suggestions');
-             if (div) div.style.display = 'none';
-         }
-         
-         function selectPackage(packageName) {
-             document.getElementById('package').value = packageName;
-             document.getElementById('package-suggestions').style.display = 'none';
-             checkAndSetPackageImage(packageName);
+
+         function selectManufacturer(name) {
+             document.getElementById('manufacturer').value = name;
+             document.getElementById('manufacturer-suggestions').style.display = 'none';
          }
          
          function checkAndSetPackageImage(packageName) {
@@ -1388,8 +1393,9 @@ $locations = $stmt->fetchAll();
                  });
          }
 
-         const MANUFACTURERS_LIST = <?php echo json_encode($manufacturers ?? [], JSON_UNESCAPED_UNICODE); ?>;
-         
+          
+        const MANUFACTURERS_LIST = <?php echo json_encode(array_values($manufacturers ?? []), JSON_UNESCAPED_UNICODE); ?>;
+
          document.addEventListener('DOMContentLoaded', function() {
              setupPackageAutocomplete();
              setupManufacturerAutocomplete();
