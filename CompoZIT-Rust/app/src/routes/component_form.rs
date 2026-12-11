@@ -6,14 +6,16 @@
 //! signature binaire), et création automatique du fabricant, du fournisseur
 //! et du boîtier au passage.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use axum::extract::{Multipart, Path as RoutePath, Query, State};
+use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Redirect, Response};
+use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
-use sqlx::{FromRow, MySqlPool};
+use sqlx::{FromRow, MySql, MySqlPool, QueryBuilder};
 
 use crate::error::{AppError, AppResult};
 use crate::session::CurrentUser;
@@ -69,11 +71,6 @@ impl ComponentInput {
             other => other,
         };
         Some(value).filter(|value| !value.is_empty())
-    }
-
-    fn is_new_manufacturer(&self) -> bool {
-        !self.new_manufacturer.is_empty()
-            && (self.manufacturer == "__new__" || self.manufacturer == self.new_manufacturer)
     }
 }
 
@@ -330,10 +327,10 @@ pub async fn create(
         return Ok(Redirect::to("/components/new?error=invalid_quantity").into_response());
     }
 
+    // Le fabricant saisi est enregistré s'il est nouveau, pour apparaître
+    // ensuite dans la page Fabricants (parité avec edit_component.php).
     let manufacturer = input.effective_manufacturer().map(str::to_string);
-    if input.is_new_manufacturer()
-        && let Some(name) = &manufacturer
-    {
+    if let Some(name) = &manufacturer {
         let _ = sqlx::query("INSERT IGNORE INTO manufacturers (name, owner) VALUES (?, ?)")
             .bind(clip(name, MAX_NAME))
             .bind(user.id)
@@ -427,10 +424,10 @@ pub async fn update(
         return Ok(Redirect::to(&format!("/components/{id}/edit?error=invalid_quantity")).into_response());
     }
 
+    // Le fabricant saisi est enregistré s'il est nouveau, pour apparaître
+    // ensuite dans la page Fabricants (parité avec edit_component.php).
     let manufacturer = input.effective_manufacturer().map(str::to_string);
-    if input.is_new_manufacturer()
-        && let Some(name) = &manufacturer
-    {
+    if let Some(name) = &manufacturer {
         let _ = sqlx::query("INSERT IGNORE INTO manufacturers (name, owner) VALUES (?, ?)")
             .bind(clip(name, MAX_NAME))
             .bind(user.id)
@@ -523,6 +520,199 @@ pub async fn delete_component(
 
     tracing::info!("Composant {id} supprimé");
     Ok(Redirect::to("/components?success=component_deleted").into_response())
+}
+
+// ------------------------------------------------------------- Édition groupée
+
+/// Champs de la barre d'édition groupée : seuls ceux réellement remplis
+/// comptent, un champ vide laisse la valeur existante inchangée.
+#[derive(Debug, Default)]
+struct BulkInput {
+    ids: Vec<i64>,
+    manufacturer: Option<String>,
+    package: Option<String>,
+    datasheet: Option<String>,
+    category: Option<i64>,
+    supplier_id: Option<i64>,
+    image_path: Option<String>,
+    clear_image: bool,
+    image: Option<(String, Vec<u8>)>,
+}
+
+/// Applique les mêmes valeurs à plusieurs composants sélectionnés dans la
+/// liste (même comportement que `bulk_update_components.php`).
+pub async fn bulk_update(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    multipart: Multipart,
+) -> AppResult<Response> {
+    let pool = state.require_pool().await?;
+    let input = read_bulk(multipart).await?;
+
+    if input.ids.is_empty() {
+        return Ok(bad_request("Aucun composant sélectionné"));
+    }
+
+    let image_path = resolve_bulk_image(&state, &input);
+
+    let mut builder = QueryBuilder::<MySql>::new("UPDATE data SET ");
+    let mut first = true;
+
+    if let Some(value) = &input.manufacturer {
+        if !first { builder.push(", "); }
+        builder.push("manufacturer = ").push_bind(value.clone());
+        first = false;
+    }
+    if let Some(value) = &input.package {
+        if !first { builder.push(", "); }
+        builder.push("package = ").push_bind(value.clone());
+        first = false;
+    }
+    if let Some(value) = &input.datasheet {
+        if !first { builder.push(", "); }
+        builder.push("datasheet = ").push_bind(value.clone());
+        first = false;
+    }
+    if let Some(value) = input.category {
+        if !first { builder.push(", "); }
+        builder.push("category = ").push_bind(value);
+        first = false;
+    }
+    if let Some(value) = input.supplier_id {
+        if !first { builder.push(", "); }
+        builder.push("supplier_id = ").push_bind(value);
+        first = false;
+    }
+    if let Some(value) = &image_path {
+        if !first { builder.push(", "); }
+        builder.push("image_path = ").push_bind(value.clone());
+        first = false;
+    }
+
+    if first {
+        return Ok(bad_request("Aucun champ à mettre à jour"));
+    }
+
+    builder.push(" WHERE owner = ").push_bind(user.id).push(" AND id IN (");
+    {
+        let mut list = builder.separated(", ");
+        for id in &input.ids {
+            list.push_bind(*id);
+        }
+    }
+    builder.push(")");
+
+    let result = builder.build().execute(&pool).await?;
+    let updated = result.rows_affected();
+
+    // Le fabricant saisi est enregistré s'il est nouveau (parité PHP).
+    if let Some(name) = &input.manufacturer {
+        let _ = sqlx::query("INSERT IGNORE INTO manufacturers (name, owner) VALUES (?, ?)")
+            .bind(clip(name, MAX_NAME))
+            .bind(user.id)
+            .execute(&pool)
+            .await;
+    }
+
+    tracing::info!(
+        "Édition groupée : {updated} composant(s) mis à jour par {}",
+        user.email
+    );
+    Ok(Json(json!({ "ok": true, "updated": updated })).into_response())
+}
+
+fn bad_request(message: &str) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({ "ok": false, "error": message })),
+    )
+        .into_response()
+}
+
+/// Lit le corps `multipart/form-data` de l'édition groupée. Le champ `ids`
+/// peut être répété ; seul le fichier `image` est pris en compte.
+async fn read_bulk(mut multipart: Multipart) -> AppResult<BulkInput> {
+    let mut input = BulkInput::default();
+    let mut seen_ids: HashSet<i64> = HashSet::new();
+
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|error| AppError::Message(format!("Formulaire illisible : {error}")))?
+    {
+        let name = field.name().unwrap_or_default().to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let file_name = field.file_name().map(|value| value.to_string());
+        let data = field
+            .bytes()
+            .await
+            .map_err(|error| AppError::Message(format!("Envoi interrompu : {error}")))?;
+
+        if name == "ids" {
+            if let Ok(id) = String::from_utf8_lossy(&data).trim().parse::<i64>()
+                && id > 0
+                && seen_ids.insert(id)
+            {
+                input.ids.push(id);
+            }
+            continue;
+        }
+
+        if let Some(file_name) = file_name {
+            if name == "image" && !data.is_empty() {
+                input.image = Some((file_name, data.to_vec()));
+            }
+            continue;
+        }
+
+        let value = String::from_utf8_lossy(&data).trim().to_string();
+        match name.as_str() {
+            "manufacturer" if !value.is_empty() => input.manufacturer = Some(clip(&value, MAX_NAME)),
+            "package" if !value.is_empty() => input.package = Some(clip(&value, MAX_NAME)),
+            "datasheet" if !value.is_empty() => input.datasheet = Some(clip(&value, MAX_URL)),
+            "category" => input.category = value.parse::<i64>().ok().filter(|v| *v > 0),
+            "supplier_id" => input.supplier_id = value.parse::<i64>().ok().filter(|v| *v > 0),
+            "image_path" if !value.is_empty() => input.image_path = Some(value),
+            "clear_image" => input.clear_image = !value.is_empty() && value != "0",
+            _ => {}
+        }
+    }
+
+    Ok(input)
+}
+
+/// Détermine l'image à appliquer : un fichier envoyé prime, sinon un chemin
+/// de la bibliothèque, sinon la demande de retrait (`Some(None)` = vidée,
+/// `None` = aucune modification).
+fn resolve_bulk_image(state: &AppState, input: &BulkInput) -> Option<Option<String>> {
+    if let Some((_, data)) = &input.image
+        && let Some(extension) = util::detect_image_extension(data)
+    {
+        let directory = state.root.join("img");
+        if std::fs::create_dir_all(&directory).is_ok() {
+            let stored = format!("component_{}.{}", util::unique_suffix(), extension);
+            if std::fs::write(directory.join(&stored), data).is_ok() {
+                return Some(Some(format!("img/{stored}")));
+            }
+        }
+    }
+
+    if let Some(path) = input.image_path.as_deref().map(str::trim).filter(|path| !path.is_empty()) {
+        if util::is_internal_image(path) && state.root.join(path).is_file() {
+            return Some(Some(path.to_string()));
+        }
+        if let Some(url) = util::sanitize_external_url(path) {
+            return Some(Some(url));
+        }
+    }
+
+    if input.clear_image {
+        return Some(None);
+    }
+
+    None
 }
 
 // ---------------------------------------------------------------------- Outils

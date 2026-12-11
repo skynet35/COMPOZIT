@@ -67,20 +67,12 @@
 
                         <div class="field">
                             <label for="manufacturer">Fabricant</label>
-                            <select id="manufacturer" name="manufacturer">
-                                <option value="">— Non renseigné —</option>
-                                {% if component.manufacturer and component.manufacturer not in manufacturers %}
-                                <option value="{{ component.manufacturer }}" selected>{{ component.manufacturer }}</option>
-                                {% endif %}
-                                {% for manufacturer in manufacturers %}
-                                <option value="{{ manufacturer }}" {% if component.manufacturer == manufacturer %}selected{% endif %}>{{ manufacturer }}</option>
-                                {% endfor %}
-                                <option value="__new__">➕ Nouveau fabricant…</option>
-                            </select>
-                            <div class="hint" id="new_manufacturer_hint" hidden>
-                                <input type="text" id="new_manufacturer" name="new_manufacturer"
-                                       placeholder="Nom du nouveau fabricant">
+                            <div class="autocomplete-field">
+                                <input type="text" id="manufacturer" name="manufacturer" autocomplete="off"
+                                       placeholder="Ex: Texas Instruments" value="{{ component.manufacturer or '' }}">
+                                <div class="autocomplete-suggestions" id="manufacturer-suggestions"></div>
                             </div>
+                            <div class="hint">La saisie filtre les fabricants existants ; un nom inconnu crée sa fiche.</div>
                         </div>
 
                         <div class="field">

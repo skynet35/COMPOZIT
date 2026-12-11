@@ -343,6 +343,18 @@ input:focus, select:focus, textarea:focus {
 .toolbar .field.narrow { flex: 0 1 200px; }
 .toolbar .field.actions { flex: none; display: flex; gap: 8px; }
 
+/* Barre d'édition groupée : révélée dès qu'une ligne est cochée. */
+.bulk-bar {
+    border-top: 1px solid var(--border);
+    background: var(--accent-soft);
+    padding: 12px 14px;
+}
+.bulk-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 10px; }
+.bulk-head .spacer { margin-left: auto; }
+.bulk-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+.bulk-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 12px; }
+.bulk-actions .hint { margin-top: 0; }
+
 /* ------------------------------------------------------------------ Tableau */
 
 .table-wrap {
@@ -429,6 +441,23 @@ a.cell-name:hover { color: var(--accent); }
 .thumb-btn:hover { border-color: var(--accent); }
 .thumb-btn img { width: 100%; height: 100%; object-fit: contain; display: block; }
 .thumb-empty { display: inline-grid; place-items: center; width: 42px; height: 42px; color: var(--text-muted); opacity: .5; }
+
+/* Colonne de sélection (édition groupée) */
+.col-select { width: 36px; text-align: center; padding-right: 0 !important; }
+.col-select input[type="checkbox"] { width: 17px; height: 17px; accent-color: var(--accent); cursor: pointer; }
+
+/* Aperçu agrandi au survol, monté sur <body> pour échapper au défilement du tableau. */
+.thumb-preview {
+    position: fixed;
+    z-index: 60;
+    padding: 4px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow-md);
+    pointer-events: none;
+}
+.thumb-preview img { display: block; max-width: 260px; max-height: 260px; }
 
 /* Compteur de quantité */
 .qty { display: inline-flex; align-items: center; gap: 4px; }

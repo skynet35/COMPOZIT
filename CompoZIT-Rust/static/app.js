@@ -3008,7 +3008,7 @@
 
     var nameInput = document.getElementById('name');
     var duplicateBox = document.getElementById('name-duplicate-warning');
-    var manufacturerSelect = document.getElementById('manufacturer');
+    var manufacturerInput = document.getElementById('manufacturer');
 
     function checkDuplicates() {
         if (!nameInput || !duplicateBox) {
@@ -3020,9 +3020,7 @@
             duplicateBox.innerHTML = '';
             return;
         }
-        var manufacturer = manufacturerSelect && manufacturerSelect.value !== '__new__'
-            ? manufacturerSelect.value
-            : '';
+        var manufacturer = manufacturerInput ? manufacturerInput.value.trim() : '';
 
         requestJSON('/api/components/duplicates?name=' + encodeURIComponent(name) +
             '&manufacturer=' + encodeURIComponent(manufacturer))
@@ -3054,14 +3052,8 @@
         '/api/components?search=',
         function (item, input) {
             input.value = item.name || '';
-            if (manufacturerSelect && item.manufacturer) {
-                var match = Array.prototype.find.call(manufacturerSelect.options, function (option) {
-                    return option.value === item.manufacturer;
-                });
-                if (match) {
-                    manufacturerSelect.value = item.manufacturer;
-                    manufacturerSelect.dispatchEvent(new Event('change'));
-                }
+            if (manufacturerInput && item.manufacturer) {
+                manufacturerInput.value = item.manufacturer;
             }
             checkDuplicates();
         },
@@ -3072,9 +3064,21 @@
         nameInput.addEventListener('input', debounce(checkDuplicates, 350));
         nameInput.addEventListener('change', checkDuplicates);
     }
-    if (manufacturerSelect) {
-        manufacturerSelect.addEventListener('change', checkDuplicates);
+    if (manufacturerInput) {
+        manufacturerInput.addEventListener('change', checkDuplicates);
     }
+
+    // --- Fabricant : suggestions filtrées, création automatique d'un nom inconnu.
+    attachAutocomplete(
+        manufacturerInput,
+        document.getElementById('manufacturer-suggestions'),
+        '/api/manufacturers?search=',
+        function (item, input) {
+            input.value = item.name || '';
+            checkDuplicates();
+        },
+        1
+    );
 
     // --- Boîtier : suggestions depuis la table `packages`.
 
@@ -3157,7 +3161,7 @@
         }
     })();
 
-    // --- Fabricant / fournisseur créés à la volée.
+    // --- Fournisseur créé à la volée.
 
     function bindNewToggle(selectId, hintId) {
         var select = document.getElementById(selectId);
@@ -3173,16 +3177,10 @@
                 input.focus();
             }
         }
-        select.addEventListener('change', function () {
-            sync();
-            if (selectId === 'manufacturer') {
-                checkDuplicates();
-            }
-        });
+        select.addEventListener('change', sync);
         sync();
     }
 
-    bindNewToggle('manufacturer', 'new_manufacturer_hint');
     bindNewToggle('supplier_id', 'new_supplier_hint');
 
     // --- Catégorie → sous-catégories chargées à la demande.
@@ -3923,23 +3921,13 @@
     }
 
     function selectManufacturer(name) {
-        if (!name || !manufacturerSelect) {
+        if (!name || !manufacturerInput) {
             return;
         }
-        var target = apiLabelKey(name);
-        var match = Array.prototype.find.call(manufacturerSelect.options, function (option) {
-            return option.value && option.value !== '__new__' && apiLabelKey(option.value) === target;
-        });
-        if (match) {
-            manufacturerSelect.value = match.value;
-            manufacturerSelect.dispatchEvent(new Event('change'));
-            return;
-        }
-        // Fabricant inconnu : on bascule sur « Nouveau fabricant ».
-        manufacturerSelect.value = '__new__';
-        manufacturerSelect.dispatchEvent(new Event('change'));
-        var field = document.getElementById('new_manufacturer');
-        if (field) { field.value = name.trim(); }
+        // Champ libre : le nom repris (API, code de marquage) remplace la saisie ;
+        // un fabricant inconnu sera créé à l'enregistrement.
+        manufacturerInput.value = name.trim();
+        checkDuplicates();
     }
 
     function selectSupplier(name) {
@@ -4755,6 +4743,215 @@
             fill.style.width = '0%';
             text.textContent = 'Initialisation…';
             step(true);
+        });
+    })();
+
+    // ==================================================== Aperçu d'image au survol
+
+    // L'image de la liste est agrandie près du curseur. Le conteneur `.table-wrap`
+    // défile (`overflow: auto`) : l'aperçu est monté en `position: fixed` sur
+    // <body> pour ne pas être rogné, et suit le pointeur.
+
+    (function initThumbHoverPreview() {
+        var table = document.querySelector('table.data-table');
+        if (!table) {
+            return;
+        }
+
+        var preview = document.createElement('div');
+        preview.className = 'thumb-preview';
+        preview.hidden = true;
+        var previewImage = document.createElement('img');
+        previewImage.alt = '';
+        preview.appendChild(previewImage);
+        document.body.appendChild(preview);
+
+        var source = null;
+        var margin = 18;
+
+        function place(event) {
+            var left = event.clientX + margin;
+            var top = event.clientY + margin;
+            if (left + preview.offsetWidth > window.innerWidth) {
+                left = Math.max(margin, event.clientX - preview.offsetWidth - margin);
+            }
+            if (top + preview.offsetHeight > window.innerHeight) {
+                top = Math.max(margin, event.clientY - preview.offsetHeight - margin);
+            }
+            preview.style.left = left + 'px';
+            preview.style.top = top + 'px';
+        }
+
+        table.addEventListener('mouseover', function (event) {
+            var img = event.target.closest('.thumb-btn img');
+            if (!img || img === source || !img.getAttribute('src')) {
+                return;
+            }
+            source = img;
+            previewImage.src = img.getAttribute('src');
+            preview.hidden = false;
+            place(event);
+        });
+
+        table.addEventListener('mousemove', function (event) {
+            if (!preview.hidden) {
+                place(event);
+            }
+        });
+
+        table.addEventListener('mouseout', function (event) {
+            var button = event.target.closest('.thumb-btn');
+            if (button && (!event.relatedTarget || !button.contains(event.relatedTarget))) {
+                preview.hidden = true;
+                source = null;
+            }
+        });
+
+        // Le défilement décale la vignette sous le curseur : on masque l'aperçu.
+        window.addEventListener('scroll', function () {
+            preview.hidden = true;
+            source = null;
+        }, true);
+    })();
+
+    // =============================================== Édition groupée (sélection multiple)
+
+    (function initBulkEdit() {
+        var bar = document.getElementById('bulkBar');
+        var boxes = Array.prototype.slice.call(document.querySelectorAll('.row-select'));
+        if (!bar || !boxes.length) {
+            return;
+        }
+
+        var selectAll = document.getElementById('select-all');
+        var countBox = document.getElementById('bulk-count');
+        var clearButton = document.getElementById('bulk-clear');
+        var applyButton = document.getElementById('bulk-apply');
+        var statusBox = document.getElementById('bulk-status');
+        var headSelect = document.getElementById('bulk_category_head');
+        var subSelect = document.getElementById('bulk_category');
+
+        function selected() {
+            return boxes.filter(function (box) { return box.checked; });
+        }
+
+        function refresh() {
+            var count = selected().length;
+            countBox.textContent = count;
+            bar.hidden = count === 0;
+            if (selectAll) {
+                selectAll.checked = count > 0 && count === boxes.length;
+                selectAll.indeterminate = count > 0 && count < boxes.length;
+            }
+        }
+
+        boxes.forEach(function (box) {
+            box.addEventListener('change', refresh);
+        });
+
+        if (selectAll) {
+            selectAll.addEventListener('change', function () {
+                boxes.forEach(function (box) { box.checked = selectAll.checked; });
+                refresh();
+            });
+        }
+
+        if (clearButton) {
+            clearButton.addEventListener('click', function () {
+                boxes.forEach(function (box) { box.checked = false; });
+                if (selectAll) { selectAll.checked = false; selectAll.indeterminate = false; }
+                refresh();
+            });
+        }
+
+        // Catégorie principale → sous-catégories chargées à la demande.
+        if (headSelect && subSelect) {
+            headSelect.addEventListener('change', function () {
+                var head = headSelect.value;
+                subSelect.innerHTML = '<option value="">Vide = inchangé</option>';
+                subSelect.disabled = !head;
+                if (!head) {
+                    return;
+                }
+                requestJSON('/api/subcategories?parent_id=' + encodeURIComponent(head))
+                    .then(function (options) {
+                        options.forEach(function (option) {
+                            var node = document.createElement('option');
+                            node.value = option.id;
+                            node.textContent = option.name;
+                            subSelect.appendChild(node);
+                        });
+                    })
+                    .catch(function () { /* liste laissée vide */ });
+            });
+        }
+
+        // La saisie filtre les valeurs existantes, comme dans la fiche composant.
+        attachAutocomplete(
+            document.getElementById('bulk_manufacturer'),
+            document.getElementById('bulk-manufacturer-suggestions'),
+            '/api/manufacturers?search=',
+            function (item, input) { input.value = item.name || ''; },
+            1
+        );
+        attachAutocomplete(
+            document.getElementById('bulk_package'),
+            document.getElementById('bulk-package-suggestions'),
+            '/api/packages?search=',
+            function (item, input) { input.value = item.name || ''; },
+            1
+        );
+
+        if (!applyButton) {
+            return;
+        }
+
+        applyButton.addEventListener('click', function () {
+            var ids = selected().map(function (box) { return box.value; });
+            if (!ids.length) {
+                return;
+            }
+
+            var manufacturer = document.getElementById('bulk_manufacturer').value.trim();
+            var packageName = document.getElementById('bulk_package').value.trim();
+            var datasheet = document.getElementById('bulk_datasheet').value.trim();
+            var category = subSelect ? subSelect.value : '';
+            var supplier = document.getElementById('bulk_supplier_id').value;
+            var imagePath = document.getElementById('bulk_image_path').value.trim();
+            var clearImage = document.getElementById('bulk_clear_image').checked;
+            var fileInput = document.getElementById('bulk_image');
+            var file = fileInput && fileInput.files ? fileInput.files[0] : null;
+
+            if (!(manufacturer || packageName || datasheet || category ||
+                  supplier || imagePath || clearImage || file)) {
+                statusBox.textContent = 'Renseignez au moins un champ à appliquer.';
+                return;
+            }
+
+            // Seuls les champs remplis sont envoyés : un champ vide laisse la
+            // valeur existante inchangée côté serveur.
+            var data = new FormData();
+            ids.forEach(function (id) { data.append('ids', id); });
+            if (manufacturer) { data.append('manufacturer', manufacturer); }
+            if (packageName) { data.append('package', packageName); }
+            if (datasheet) { data.append('datasheet', datasheet); }
+            if (category) { data.append('category', category); }
+            if (supplier) { data.append('supplier_id', supplier); }
+            if (imagePath) { data.append('image_path', imagePath); }
+            if (clearImage) { data.append('clear_image', '1'); }
+            if (file) { data.append('image', file); }
+
+            applyButton.disabled = true;
+            statusBox.textContent = 'Application en cours…';
+            requestJSON('/api/components/bulk', { method: 'POST', body: data })
+                .then(function (result) {
+                    statusBox.textContent = '✅ ' + result.updated + ' composant(s) mis à jour.';
+                    window.setTimeout(function () { window.location.reload(); }, 700);
+                })
+                .catch(function (error) {
+                    applyButton.disabled = false;
+                    statusBox.textContent = '⚠️ Échec : ' + error.message;
+                });
         });
     })();
 })();

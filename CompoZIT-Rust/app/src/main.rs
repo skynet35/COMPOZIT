@@ -244,6 +244,10 @@ async fn main() {
             "/api/components/duplicates",
             get(routes::components::check_duplicate),
         )
+        .route(
+            "/api/components/bulk",
+            post(routes::component_form::bulk_update),
+        )
         .route("/api/enrich-all", post(routes::enrich::all_ajax))
         .route("/api/subcategories", get(routes::components::subcategories_api))
         .route("/api/suppliers", get(routes::components::suppliers_api))

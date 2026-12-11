@@ -269,6 +269,13 @@ pub async fn list(
     context.insert("equivalent_search".to_string(), json!(has_equivalent_search));
     context.insert("equivalent_matches".to_string(), json!(equivalent_matches));
 
+    // Fournisseurs proposés dans la barre d'édition groupée (sélection
+    // multiple). Un champ laissé vide ne modifie rien : mêmes règles que
+    // `bulk_update_components.php`. Fabricants et boîtiers sont servis par
+    // leurs endpoints d'autocomplétion (`/api/manufacturers`, `/api/packages`).
+    let bulk_suppliers = supplier_options(&pool).await.unwrap_or_default();
+    context.insert("bulk_suppliers".to_string(), json!(bulk_suppliers));
+
     templates::render(&state.templates, "components.html", Value::Object(context))
 }
 
@@ -593,12 +600,28 @@ pub async fn suppliers_api(State(state): State<AppState>, user: CurrentUser) -> 
     Ok(Json(supplier_options(&pool).await?).into_response())
 }
 
+/// Suggestions de fabricants pour le champ à saisie libre du formulaire :
+/// la frappe filtre l'existant, un nom inconnu étant créé à l'enregistrement
+/// (même contrat que le champ Fabricant de `edit_component.php`).
 pub async fn manufacturers_api(
     State(state): State<AppState>,
     user: CurrentUser,
+    Query(params): Query<SearchParams>,
 ) -> AppResult<Response> {
     let pool = state.require_pool().await?;
-    Ok(Json(manufacturer_names(&pool, user.id).await?).into_response())
+    let term = params.search.unwrap_or_default().trim().to_string();
+
+    let rows: Vec<(String,)> = sqlx::query_as(
+        "SELECT name FROM manufacturers WHERE owner = ? AND name LIKE ? \
+         ORDER BY name ASC LIMIT 20",
+    )
+    .bind(user.id)
+    .bind(format!("%{}%", escape_like(&term)))
+    .fetch_all(&pool)
+    .await?;
+
+    let options: Vec<Value> = rows.into_iter().map(|(name,)| json!({ "name": name })).collect();
+    Ok(Json(options).into_response())
 }
 
 pub async fn locations_api(State(state): State<AppState>, user: CurrentUser) -> AppResult<Response> {

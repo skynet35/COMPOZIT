@@ -106,10 +106,79 @@
         {% endif %}
     </div>
 
+    <div class="bulk-bar" id="bulkBar" hidden>
+        <div class="bulk-head">
+            <strong><span id="bulk-count">0</span> composant(s) sélectionné(s)</strong>
+            <span class="hint">Seuls les champs remplis sont appliqués aux lignes cochées.</span>
+            <span class="spacer"></span>
+            <button type="button" class="btn btn-ghost btn-sm" id="bulk-clear">Tout désélectionner</button>
+        </div>
+        <div class="bulk-grid">
+            <div class="field">
+                <label for="bulk_manufacturer">Fabricant</label>
+                <div class="autocomplete-field">
+                    <input type="text" id="bulk_manufacturer" autocomplete="off" placeholder="Vide = inchangé">
+                    <div class="autocomplete-suggestions" id="bulk-manufacturer-suggestions"></div>
+                </div>
+            </div>
+            <div class="field">
+                <label for="bulk_package">Boîtier</label>
+                <div class="autocomplete-field">
+                    <input type="text" id="bulk_package" autocomplete="off" placeholder="Vide = inchangé">
+                    <div class="autocomplete-suggestions" id="bulk-package-suggestions"></div>
+                </div>
+            </div>
+            <div class="field">
+                <label for="bulk_category_head">Catégorie</label>
+                <select id="bulk_category_head">
+                    <option value="">Vide = inchangé</option>
+                    {% for option in filters.head_options %}
+                    <option value="{{ option.id }}">{{ option.name }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="field">
+                <label for="bulk_category">Sous-catégorie</label>
+                <select id="bulk_category" disabled>
+                    <option value="">Vide = inchangé</option>
+                </select>
+            </div>
+            <div class="field">
+                <label for="bulk_supplier_id">Fournisseur</label>
+                <select id="bulk_supplier_id">
+                    <option value="">Vide = inchangé</option>
+                    {% for supplier in bulk_suppliers %}
+                    <option value="{{ supplier.id }}">{{ supplier.name }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="field">
+                <label for="bulk_datasheet">Datasheet (URL)</label>
+                <input type="url" id="bulk_datasheet" placeholder="Vide = inchangé">
+            </div>
+            <div class="field">
+                <label for="bulk_image">Image (fichier)</label>
+                <input type="file" id="bulk_image" accept="image/*">
+            </div>
+            <div class="field">
+                <label for="bulk_image_path">Image de la bibliothèque</label>
+                <input type="text" id="bulk_image_path" placeholder="img/… (vide = inchangé)">
+                <label class="check-line" for="bulk_clear_image">
+                    <input type="checkbox" id="bulk_clear_image"><span>Retirer l'image</span>
+                </label>
+            </div>
+        </div>
+        <div class="bulk-actions">
+            <button type="button" class="btn" id="bulk-apply">Appliquer aux sélectionnés</button>
+            <span class="hint" id="bulk-status"></span>
+        </div>
+    </div>
+
     <div class="table-wrap">
         <table class="data-table">
             <thead>
             <tr>
+                <th class="col-select"><input type="checkbox" id="select-all" title="Tout sélectionner"></th>
                 <th class="thumb-head"></th>
                 <th>Composant</th>
                 <th>Catégorie</th>
@@ -125,6 +194,10 @@
             <tbody>
             {% for c in components %}
             <tr>
+                <td class="col-select">
+                    <input type="checkbox" class="row-select" value="{{ c.id }}"
+                           aria-label="Sélectionner {{ c.name or 'ce composant' }}">
+                </td>
                 <td class="thumb">
                     {% if c.image_src %}
                     <button class="thumb-btn" type="button"
@@ -199,7 +272,7 @@
             </tr>
             {% else %}
             <tr>
-                <td colspan="10">
+                <td colspan="11">
                     <div class="empty">
                         <span class="empty-icon">🔍</span>
                         Aucun composant ne correspond à cette recherche.
