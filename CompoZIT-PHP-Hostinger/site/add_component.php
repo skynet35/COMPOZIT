@@ -164,7 +164,7 @@ if ($image_type === 'existing' && !empty($_POST['selected_existing_image'])) {
         $remoteUrl = sanitizeExternalUrl($image_url);
         if ($remoteUrl !== '') {
             // Rapatrier l'image distante sous img/<Nom>.<ext> (repli sur l'URL)
-            $image_path = saveComponentImage($name, $remoteUrl);
+            $image_path = saveComponentImage($name, $remoteUrl, $_POST['image_name'] ?? null);
         }
     }
 }

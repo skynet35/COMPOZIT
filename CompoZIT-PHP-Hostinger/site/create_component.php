@@ -1143,6 +1143,9 @@ $suppliers = $stmt->fetchAll();
                     <div class="form-group" id="image_url_group" style="display: none;">
                         <label for="image_url">URL de l'image</label>
                         <input type="url" id="image_url" name="image_url" placeholder="https://exemple.com/image.jpg" onchange="updateImagePreview()">
+                        <label for="image_name" style="margin-top: 10px; display: block;">Nom de l'image (facultatif)</label>
+                        <input type="text" id="image_name" name="image_name" placeholder="Ex: NE555 (sans extension)" style="width: 100%;">
+                        <small style="color: var(--text-secondary);">L'image sera téléchargée dans le dossier img/ sous ce nom. Sans nom, le nom du composant est utilisé.</small>
                         <div id="image_preview" style="margin-top: 10px; display: none;">
                             <img id="preview_img" src="" alt="Aperçu" style="max-width: 150px; max-height: 150px; border: 1px solid var(--border-color); border-radius: 5px;">
                         </div>
@@ -2243,6 +2246,12 @@ $suppliers = $stmt->fetchAll();
              urlGroup.style.display = 'block';
              imageUrlInput.removeAttribute('disabled');
              imageUrlInput.type = 'url';
+             // Préremplir le nom de l'image depuis le nom du composant (si vide)
+             const imageNameInput = document.getElementById('image_name');
+             const componentNameInput = document.getElementById('name');
+             if (imageNameInput && componentNameInput && imageNameInput.value.trim() === '') {
+                 imageNameInput.value = componentNameInput.value.trim();
+             }
          } else {
              imageUrlInput.setAttribute('disabled', 'disabled');
              imageUrlInput.type = 'text'; // Changer le type pour éviter la validation URL

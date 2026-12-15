@@ -356,14 +356,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             border-top: 1px solid var(--border-light);
         }
         .info-box {
-            background: #eff6ff;
-            border: 1px solid #bfdbfe;
+            background: #162745;
+            border: 1px solid #345487;
             border-radius: var(--radius-md);
             padding: 18px 20px;
             margin-bottom: 24px;
         }
         .info-box h3 {
-            color: #1e40af;
+            color: #cfe0ff;
             margin-bottom: 10px;
             font-size: 15px;
             font-weight: 700;
@@ -372,7 +372,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             gap: 8px;
         }
         .info-box p {
-            color: #374151;
+            color: #b9c9e6;
             margin-bottom: 6px;
             font-size: 13.5px;
             line-height: 1.55;

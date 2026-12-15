@@ -41,28 +41,60 @@ function guessPackageType(string $packageName): string
 function downloadRemoteImage(string $url)
 {
     $url = strpos($url, '//') === 0 ? 'https:' . $url : $url;
-
-    if (function_exists('curl_init')) {
-        $ch = curl_init($url);
-        curl_setopt_array($ch, [
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_FOLLOWLOCATION => true,
-            CURLOPT_MAXREDIRS      => 5,
-            CURLOPT_TIMEOUT        => 20,
-            CURLOPT_SSL_VERIFYPEER => true,
-            CURLOPT_SSL_VERIFYHOST => 2,
-            CURLOPT_USERAGENT      => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Compoz-it',
-        ]);
-        $data = curl_exec($ch);
-        $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        curl_close($ch);
-
-        return ($data !== false && $code >= 200 && $code < 300) ? $data : null;
+    if (!preg_match('#^https?://#i', $url)) {
+        return null;
     }
 
-    $data = @file_get_contents($url);
+    if (function_exists('curl_init')) {
+        $scheme = (string) parse_url($url, PHP_URL_SCHEME);
+        $host   = (string) parse_url($url, PHP_URL_HOST);
+        $origin = ($scheme !== '' && $host !== '') ? $scheme . '://' . $host . '/' : '';
 
-    return $data === false ? null : $data;
+        /* Deux tentatives : avec, puis sans verification SSL. Certains
+           hebergements mutualises n'ont pas de bundle CA exploitable, ce qui
+           fait echouer cURL sur des images parfaitement valides. */
+        foreach ([true, false] as $verifySsl) {
+            $options = [
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_FOLLOWLOCATION => true,
+                CURLOPT_MAXREDIRS      => 5,
+                CURLOPT_CONNECTTIMEOUT => 10,
+                CURLOPT_TIMEOUT        => 20,
+                CURLOPT_ENCODING       => '',
+                CURLOPT_SSL_VERIFYPEER => $verifySsl,
+                CURLOPT_SSL_VERIFYHOST => $verifySsl ? 2 : 0,
+                CURLOPT_USERAGENT      => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Compoz-it',
+                CURLOPT_HTTPHEADER     => ['Accept: image/*,*/*;q=0.8'],
+            ];
+            // Certains serveurs refusent les requetes sans referent (hotlink).
+            if ($origin !== '') {
+                $options[CURLOPT_REFERER] = $origin;
+            }
+
+            $ch = curl_init($url);
+            curl_setopt_array($ch, $options);
+            $data = curl_exec($ch);
+            $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            curl_close($ch);
+
+            if ($data !== false && $code >= 200 && $code < 300) {
+                return $data;
+            }
+        }
+    }
+
+    // Repli sans cURL (allow_url_fopen), avec suivi des redirections.
+    $context = stream_context_create([
+        'http' => [
+            'timeout'         => 20,
+            'follow_location' => 1,
+            'max_redirects'   => 5,
+            'header'          => "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) Compoz-it\r\n",
+        ],
+    ]);
+    $data = @file_get_contents($url, false, $context);
+
+    return ($data === false || $data === '') ? null : $data;
 }
 
 /**
@@ -150,14 +182,16 @@ function savePackageImage(string $packageName, ?string $imagePath): ?string
 /**
  * Enregistre localement l'image d'un composant sous « img/<Nom>.<ext> ».
  *
- * Utilisée lors d'un import depuis une API fournisseur : l'image distante est
- * téléchargée et rapatriée dans img/ sous le nom du composant (le MPN le plus
- * souvent). En cas d'échec du téléchargement, l'URL d'origine est conservée en
- * repli afin de ne jamais perdre l'image.
+ * Utilisée lors d'un import depuis une API fournisseur ou d'une saisie
+ * manuelle d'URL : l'image distante est téléchargée et rapatriée dans img/.
+ * Le nom de fichier est `$preferredName` s'il est fourni (champ « Nom de
+ * l'image » du formulaire), sinon le nom du composant.
+ * En cas d'échec du téléchargement, l'URL d'origine est conservée en repli
+ * afin de ne jamais perdre l'image.
  *
  * Renvoie le chemin local, l'URL de repli, ou null si aucune image.
  */
-function saveComponentImage(string $componentName, ?string $imagePath): ?string
+function saveComponentImage(string $componentName, ?string $imagePath, ?string $preferredName = null): ?string
 {
     $imagePath = trim((string) $imagePath);
     if ($imagePath === '') {
@@ -169,7 +203,12 @@ function saveComponentImage(string $componentName, ?string $imagePath): ?string
         return $imagePath;
     }
 
-    $safeName = preg_replace('/[^A-Za-z0-9._-]+/', '_', trim($componentName));
+    $baseName = trim((string) $preferredName) !== '' ? (string) $preferredName : $componentName;
+    $safeName = preg_replace('/[^A-Za-z0-9._-]+/', '_', trim($baseName));
+    $safeName = trim($safeName, '._-');
+    // Si l'utilisateur a saisi une extension, on la retire : elle est re-déduite
+    // du contenu de l'image pour éviter un double suffixe (ex. « NE555.jpg.jpg »).
+    $safeName = preg_replace('/\.(svg|png|jpe?g|gif|webp)$/i', '', $safeName);
     $safeName = trim($safeName, '._-');
     if ($safeName === '') {
         return $imagePath; // pas de nom exploitable : on garde l'URL
